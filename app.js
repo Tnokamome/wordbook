@@ -17,8 +17,68 @@ const speakerIcon='<span class="speaker-icon" aria-hidden="true"><i></i><b></b><
 const mark=(k,extra='')=>`<span class="mark ${validRating(k)?k:'pending'} ${extra}" aria-label="${validRating(k)?ratingLabels[k]:'未回答'}">${marks[k]||'·'}</span>`;
 function save(){try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch{toast('保存できません。バックアップを取ってください。');return false}}
 function toast(t){let e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.style.display='none',2800)}
-function stopSpeak(){clearTimeout(ttsTimer);try{window.speechSynthesis?.cancel()}catch{}}
-function speak(word){stopSpeak();if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){toast('このブラウザは音声再生に対応していません');return}try{let u=new SpeechSynthesisUtterance(word);u.lang='en-US';u.rate=.88;let voices=speechSynthesis.getVoices();let v=voices.find(x=>x.lang==='en-US'&&x.localService)||voices.find(x=>x.lang.startsWith('en'));if(v)u.voice=v;u.onerror=e=>{if(!['interrupted','canceled'].includes(e.error))toast('音声を再生できませんでした。音声ボタンを押してください。')};speechSynthesis.speak(u)}catch{toast('音声を再生できませんでした')}}
+// Keep the utterance alive until WebKit confirms completion. Do not cancel an empty queue.
+let liveUtterance=null,speechToken=0,startTimer=null,primePlayer=null,previousAudioType=null;
+const isIOSSafari=()=>/iPhone|iPad|iPod/.test(navigator.userAgent||'')||(/Macintosh/.test(navigator.userAgent||'')&&navigator.maxTouchPoints>1);
+function prepareAudioSession(){
+ try{if(navigator.audioSession&&navigator.audioSession.type!=='playback'){if(previousAudioType===null)previousAudioType=navigator.audioSession.type;navigator.audioSession.type='playback'}}catch{}
+}
+function releaseAudioSession(){
+ try{if(previousAudioType!==null&&navigator.audioSession)navigator.audioSession.type=previousAudioType}catch{}previousAudioType=null;
+}
+function primeAudio(){
+ if(!isIOSSafari()||!window.Audio)return;
+ try{
+  if(!primePlayer){
+   // 120 ms of silence in an ordinary PCM WAV, used to activate the media output route.
+   const samples=1920,bytes=new Uint8Array(44+samples*2),view=new DataView(bytes.buffer);
+   for(const [offset,tag] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<tag.length;i++)bytes[offset+i]=tag.charCodeAt(i);
+   view.setUint32(4,36+samples*2,true);view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);
+   view.setUint32(24,16000,true);view.setUint32(28,32000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);view.setUint32(40,samples*2,true);
+   primePlayer=new Audio('data:audio/wav;base64,'+btoa(String.fromCharCode(...bytes)));primePlayer.preload='auto';
+  }
+  if(primePlayer.paused){primePlayer.currentTime=0;const p=primePlayer.play();if(p?.catch)p.catch(()=>{})}
+ }catch{}
+}
+function clearSpeechTimers(){clearTimeout(ttsTimer);clearTimeout(startTimer);ttsTimer=null;startTimer=null}
+function stopSpeak(){
+ ++speechToken;clearSpeechTimers();const synth=window.speechSynthesis;
+ const active=!!(liveUtterance||synth?.speaking||synth?.pending);liveUtterance=null;
+ try{if(active)synth?.cancel()}catch{}
+ try{if(primePlayer&&!primePlayer.paused)primePlayer.pause()}catch{}
+ releaseAudioSession()
+}
+function speak(word){
+ const text=String(word??'').trim(),synth=window.speechSynthesis;
+ if(!text)return;
+ if(!synth||!window.SpeechSynthesisUtterance){toast('このブラウザは音声再生に対応していません');return}
+ const token=++speechToken;clearSpeechTimers();
+ const wasActive=!!(liveUtterance||synth.speaking||synth.pending);
+ liveUtterance=null;
+ if(wasActive){try{synth.cancel()}catch{}}
+ prepareAudioSession();if(!wasActive)primeAudio();
+ function launch(alternate=false){
+  if(token!==speechToken)return;
+  let u,started=false;
+  try{
+   u=new window.SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=.88;u.volume=1;
+   // Let iOS select its normal system voice first. An explicit English voice is only a fallback.
+   if(alternate){const voices=synth.getVoices();const v=voices.find(x=>x.lang==='en-US'&&x.localService&&x.default)||voices.find(x=>x.lang==='en-US'&&x.localService)||voices.find(x=>x.lang?.startsWith('en'));if(v)u.voice=v}
+   liveUtterance=u;
+   const current=()=>token===speechToken&&liveUtterance===u;
+   const finish=()=>{if(!current())return;clearSpeechTimers();liveUtterance=null;releaseAudioSession()};
+   u.onstart=()=>{if(current()){started=true;clearTimeout(startTimer);startTimer=null}};
+   u.onend=finish;
+   u.onerror=e=>{if(!current())return;const err=e.error;finish();if(!alternate&&!started&&!['interrupted','canceled','not-allowed'].includes(err)){prepareAudioSession();ttsTimer=setTimeout(()=>launch(true),120)}else if(!['interrupted','canceled'].includes(err))toast('音声を再生できませんでした。音声ボタンをもう一度押してください。')};
+   if(synth.paused)synth.resume();
+   // Install the watchdog before speak, since implementations may signal synchronously.
+   startTimer=setTimeout(()=>{if(!current()||started)return;if(!synth.speaking){liveUtterance=null;try{if(synth.pending)synth.cancel()}catch{}releaseAudioSession();if(!alternate){prepareAudioSession();ttsTimer=setTimeout(()=>launch(true),120)}else toast('音声が開始されません。音声ボタンをもう一度押してください。')}},2400);
+   synth.speak(u)
+  }catch{if(token===speechToken){clearSpeechTimers();liveUtterance=null;releaseAudioSession();toast('音声を再生できませんでした')}}
+ }
+ // WebKit may process cancel asynchronously; don't queue the next utterance in the same tick.
+ if(wasActive)ttsTimer=setTimeout(()=>launch(),140);else launch()
+}
 function setPage(p){if(page==='test'&&p!=='test'&&session&&session.index<session.queue.length&&!confirm('テストを終了しますか？回答した記録は保存されます。'))return;stopSpeak();page=p;editing=null;render();window.scrollTo(0,0)}
 nav.addEventListener('click',e=>{const b=e.target.closest('[data-page]');if(b)setPage(b.dataset.page)});
 function render(){nav.classList.toggle('hidden',page==='test');$('#backup').classList.toggle('hidden',page==='test');nav.querySelectorAll('button').forEach(b=>{const active=b.dataset.page===(page==='result'?'study':page);b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false')});({book:renderBook,add:renderAdd,study:renderStudy,test:renderTest,result:renderResult}[page])()}
