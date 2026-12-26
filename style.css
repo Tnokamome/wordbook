@@ -64,3 +64,6 @@
 .result-actions button{font-size:13px;padding:10px;line-height:1.35}
 @media(max-width:360px){.word-dialog{padding:12px}.detail-row{grid-template-columns:65px minmax(0,1fr);gap:7px;padding:6px 0}.detail-row dd{font-size:14px}.result-overview{gap:10px;grid-template-columns:103px minmax(0,1fr)}.result-overview .ring{width:103px;height:103px}.result-overview .ringinner{width:78px;height:78px}}
 @media(min-width:600px){.word-dialog{padding:22px}.detail-row{padding:9px 0}.detail-row dd{font-size:16px}}
+
+/* Read-only word details and a minimal test counter */
+.word-edit-small{border:1px solid var(--line);background:#fff;color:var(--muted);font-size:13px;white-space:nowrap;border-radius:9px;min-height:38px;padding:7px 10px;flex:none}.word-edit-small:active{background:#edf3f3}.detail-head .grow{min-width:0}.testtop{justify-content:space-between;gap:12px;margin-bottom:20px}.testtop #quit{min-width:36px;min-height:42px}.test-number,.test-correct{display:flex;align-items:baseline;gap:7px;white-space:nowrap}.test-number strong,.test-correct strong{font-size:19px;font-variant-numeric:tabular-nums}.test-correct strong{color:var(--accent)}
