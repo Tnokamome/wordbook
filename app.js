@@ -4,7 +4,13 @@ const $=s=>document.querySelector(s), app=$('#app'), nav=$('#nav'), modal=$('#mo
 const esc=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 let db={words:[],history:[]};try{const saved=JSON.parse(localStorage.getItem(KEY));if(saved&&Array.isArray(saved.words))db={words:saved.words,history:Array.isArray(saved.history)?saved.history:[]}}catch{}
-let page='book',filter='all',query='',editing=null,mode='weighted',frequencyFilter=null,limit=10,session=null,toastTimer,ttsTimer;
+let page='book',query='',editing=null,mode='weighted',frequencyFilter=null,limit=10,session=null,toastTimer,ttsTimer;
+let bookFilters={rating:null,frequency:null,part:null},bookSort='newest';
+const validAddedOrder=w=>Number.isSafeInteger(w?.addedOrder)&&w.addedOrder>0;
+let addedOrderCounter=db.words.reduce((max,w)=>validAddedOrder(w)?Math.max(max,w.addedOrder):max,0);
+// Legacy words had no creation timestamp: keep their current visible order as the fallback.
+for(const w of db.words.slice().reverse())if(!validAddedOrder(w))w.addedOrder=++addedOrderCounter;
+const nextAddedOrder=()=>++addedOrderCounter;
 const n=v=>Math.max(0,Number(v)||0);
 const weak=w=>n(w.score)>0;
 const known=w=>w.last==='good';
@@ -92,11 +98,70 @@ function speak(word){
 function setPage(p){if(page==='test'&&p!=='test'&&session&&session.index<session.queue.length&&!confirm('テストを終了しますか？回答した記録は保存されます。'))return;clearTestGesture();stopSpeak();page=p;editing=null;render();window.scrollTo(0,0)}
 nav.addEventListener('click',e=>{const b=e.target.closest('[data-page]');if(b)setPage(b.dataset.page)});
 function render(){document.body.classList.toggle('testing',page==='test');document.body.classList.toggle('study-setup',page==='study');nav.classList.toggle('hidden',page==='test');$('#backup').classList.toggle('hidden',page==='test');nav.querySelectorAll('button').forEach(b=>{const active=b.dataset.page===(page==='result'?'study':page);b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false')});({book:renderBook,add:renderAdd,study:renderStudy,test:renderTest,result:renderResult}[page])()}
-function renderBook(){app.innerHTML=`<div class="row between"><div><h1>単語帳</h1><p class="muted">自分の単語を、少しずつ覚える。</p></div><button class="icon soft" id="quickadd" aria-label="単語を追加">＋</button></div><div class="stats"><div class="stat"><b>${db.words.length}</b><span>登録単語</span></div><div class="stat"><b>${db.words.filter(known).length}</b><span>前回正解</span></div><div class="stat"><b>${db.words.filter(weak).length}</b><span>苦手単語</span></div></div><input class="search" type="search" id="search" placeholder="単語・意味を検索" aria-label="単語・意味を検索" value="${esc(query)}"><div class="filter"><button data-filter="all">すべて</button><button data-filter="weak">苦手</button><button data-filter="new">未テスト</button></div><div id="wordlist"></div>`;$('#quickadd').onclick=()=>setPage('add');$('#search').oninput=e=>{query=e.target.value;drawList()};app.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;drawList()});drawList()}
-function drawList(){app.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b.dataset.filter===filter));let q=query.trim().toLowerCase(),list=db.words.filter(w=>(filter==='all'||(filter==='weak'?weak(w):!w.last))&&(!q||[w.word,w.meaning,w.contextMeaning||'',w.otherMeanings||''].some(x=>String(x).toLowerCase().includes(q))));let root=$('#wordlist');if(!list.length){root.innerHTML=`<div class="card empty"><div class="empty-symbol">▤</div><b>${db.words.length?'該当する単語がありません':'まだ単語がありません'}</b><p class="muted">${db.words.length?'検索や絞り込みを変更してみてください。':'単語を追加するか、ChatGPTで作ったデータを取り込めます。'}</p>${!db.words.length?'<button class="primary" id="emptyadd">単語を追加</button><button class="textbtn" id="emptypaste">テキストを取り込む</button><button class="textbtn" id="emptyimport">ファイルを取り込む</button>':''}</div>`;$('#emptyadd')?.addEventListener('click',()=>setPage('add'));$('#emptyimport')?.addEventListener('click',()=>$('#file').click());$('#emptypaste')?.addEventListener('click',showPasteImport);return}root.innerHTML='<div class="list">'+list.map(w=>`<div class="wordrow"><span class="dot ${esc(w.last||'')}"></span><button class="wordmain" data-word-detail="${esc(w.id)}"><strong>${esc(w.word)}${freqBadge(w)}</strong><small>${esc(w.meaning)}</small></button><button class="icon plain" data-say="${esc(w.id)}" aria-label="${esc(w.word)} の発音">${speakerIcon}</button></div>`).join('')+'</div>';root.querySelectorAll('[data-word-detail]').forEach(b=>b.onclick=()=>showDetails(db.words.find(w=>w.id===b.dataset.wordDetail),true));root.querySelectorAll('[data-say]').forEach(b=>b.onclick=()=>speak(db.words.find(w=>w.id===b.dataset.say).word))}
+const bookPartOptions=[['noun','名詞'],['verb','動詞'],['adjective','形容詞'],['adverb','副詞'],['pronoun','代名詞'],['preposition','前置詞'],['conjunction','接続詞'],['determiner','冠詞・限定詞'],['interjection','間投詞'],['other','その他'],['unset','品詞未登録']];
+const bookFilterOptions={
+ rating:[['good','○ 知ってた'],['bad','× 分からない'],['mid','△ 微妙'],['new','未テスト']],
+ frequency:[['1','1 よく出る'],['2','2 たまに出る'],['3','3 ほぼ出ない']],
+ part:bookPartOptions
+};
+const bookFilterTitles={rating:'○×△',frequency:'出る順',part:'品詞'};
+function partKeys(w){
+ const part=String(w.part||'').trim().toLowerCase();
+ if(!part)return ['unset'];
+ const tokens=part.split(/[\s・、,，/／;；&＆+＋()（）:：.。]+/).filter(Boolean);
+ const keys=[],has=(j,...aliases)=>part.includes(j)||tokens.some(t=>aliases.includes(t));
+ if(part.replace(/代名詞/g,'').includes('名詞')||tokens.some(t=>['名','noun','n'].includes(t)))keys.push('noun');
+ if(has('動詞','動','verb','v'))keys.push('verb');
+ if(has('形容詞','形','adjective','adj','a'))keys.push('adjective');
+ if(has('副詞','副','adverb','adv'))keys.push('adverb');
+ if(has('代名詞','代','pronoun','pron'))keys.push('pronoun');
+ if(has('前置詞','前','preposition','prep'))keys.push('preposition');
+ if(has('接続詞','接','conjunction','conj'))keys.push('conjunction');
+ if(has('冠詞','冠','article','art','determiner','det')||part.includes('限定詞'))keys.push('determiner');
+ if(has('間投詞','間','interjection','interj'))keys.push('interjection');
+ return keys.length?keys:['other']
+}
+function bookFilterActive(key,value){const selected=bookFilters[key];return value==='all'?selected===null:selected!==null&&selected.has(value)}
+function toggleBookFilter(key,value){
+ if(value==='all'){bookFilters[key]=null;return}
+ if(bookFilters[key]===null)bookFilters[key]=new Set([value]);
+ else if(bookFilters[key].has(value))bookFilters[key].delete(value);
+ else bookFilters[key].add(value)
+}
+function bookFilterLabel(key){
+ const selected=bookFilters[key];
+ if(selected===null)return 'すべて';
+ if(!selected.size)return 'なし';
+ const short=key==='rating'?{good:'○',bad:'×',mid:'△',new:'未テスト'}:key==='frequency'?{'1':'1','2':'2','3':'3'}:Object.fromEntries(bookPartOptions);
+ return bookFilterOptions[key].filter(([v])=>selected.has(v)).map(([v])=>short[v]).join('・')
+}
+function bookDropdown(key){
+ return `<details class="book-dropdown" data-book-dropdown="${key}"><summary><span class="book-filter-title">${bookFilterTitles[key]}</span><span class="book-filter-value" data-book-label="${key}">${esc(bookFilterLabel(key))}</span></summary><div class="book-filter-menu">${[['all','すべて'],...bookFilterOptions[key]].map(([v,label])=>`<button type="button" data-book-key="${key}" data-book-value="${v}" class="${bookFilterActive(key,v)?'active':''}" aria-pressed="${bookFilterActive(key,v)}"><span>${esc(label)}</span><span class="book-filter-tick" aria-hidden="true">${bookFilterActive(key,v)?'✓':''}</span></button>`).join('')}</div></details>`
+}
+function refreshBookFilters(){
+ for(const key of Object.keys(bookFilters)){
+  const label=app.querySelector(`[data-book-label="${key}"]`);if(label)label.textContent=bookFilterLabel(key)
+ }
+ app.querySelectorAll('[data-book-key]').forEach(b=>{const active=bookFilterActive(b.dataset.bookKey,b.dataset.bookValue);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const tick=b.querySelector('.book-filter-tick');if(tick)tick.textContent=active?'✓':''})
+}
+function bookWordList(){
+ const q=query.trim().toLowerCase(),match=(key,values)=>bookFilters[key]===null||values.some(v=>bookFilters[key].has(v));
+ const list=db.words.filter(w=>match('rating',[validRating(w.last)?w.last:'new'])&&match('frequency',[String(freq(w))])&&match('part',partKeys(w))&&(!q||[w.word,w.meaning,w.contextMeaning||'',w.otherMeanings||''].some(x=>String(x).toLowerCase().includes(q))));
+ return list.sort((a,b)=>bookSort==='oldest'?a.addedOrder-b.addedOrder:bookSort==='frequency'?freq(a)-freq(b)||b.addedOrder-a.addedOrder:b.addedOrder-a.addedOrder)
+}
+function renderBook(){app.innerHTML=`<div class="row between"><div><h1>単語帳</h1><p class="muted">自分の単語を、少しずつ覚える。</p></div><button class="icon soft" id="quickadd" aria-label="単語を追加">＋</button></div><div class="stats"><div class="stat"><b>${db.words.length}</b><span>登録単語</span></div><div class="stat"><b>${db.words.filter(known).length}</b><span>前回正解</span></div><div class="stat"><b>${db.words.filter(weak).length}</b><span>苦手単語</span></div></div><input class="search" type="search" id="search" placeholder="単語・意味を検索" aria-label="単語・意味を検索" value="${esc(query)}"><div class="book-filter-grid">${bookDropdown('rating')}${bookDropdown('frequency')}${bookDropdown('part')}<label class="book-sort"><span>並べ替え</span><select id="book-sort" aria-label="並べ替え">${[['newest','追加：新しい順'],['oldest','追加：古い順'],['frequency','頻出度順']].map(([v,t])=>`<option value="${v}" ${bookSort===v?'selected':''}>${t}</option>`).join('')}</select></label></div><div id="wordlist"></div>`;
+ $('#quickadd').onclick=()=>setPage('add');$('#search').oninput=e=>{query=e.target.value;drawList()};
+ $('#book-sort').onchange=e=>{bookSort=e.target.value;drawList()};
+ app.querySelectorAll('[data-book-key]').forEach(b=>b.onclick=()=>{toggleBookFilter(b.dataset.bookKey,b.dataset.bookValue);refreshBookFilters();drawList()});
+ app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)app.querySelectorAll('[data-book-dropdown]').forEach(other=>{if(other!==d)other.open=false})}));
+ drawList()
+}
+document.addEventListener('click',e=>{if(page==='book'&&!e.target.closest?.('.book-dropdown'))app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.open=false)});
+document.addEventListener('keydown',e=>{if(page==='book'&&e.key==='Escape')app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.open=false)});
+function drawList(){let list=bookWordList();let root=$('#wordlist');if(!list.length){root.innerHTML=`<div class="card empty"><div class="empty-symbol">▤</div><b>${db.words.length?'該当する単語がありません':'まだ単語がありません'}</b><p class="muted">${db.words.length?'検索や絞り込みを変更してみてください。':'単語を追加するか、ChatGPTで作ったデータを取り込めます。'}</p>${!db.words.length?'<button class="primary" id="emptyadd">単語を追加</button><button class="textbtn" id="emptypaste">テキストを取り込む</button><button class="textbtn" id="emptyimport">ファイルを取り込む</button>':''}</div>`;$('#emptyadd')?.addEventListener('click',()=>setPage('add'));$('#emptyimport')?.addEventListener('click',()=>$('#file').click());$('#emptypaste')?.addEventListener('click',showPasteImport);return}root.innerHTML='<div class="list">'+list.map(w=>`<div class="wordrow"><span class="dot ${esc(w.last||'')}"></span><button class="wordmain" data-word-detail="${esc(w.id)}"><strong>${esc(w.word)}${freqBadge(w)}</strong><small>${esc(w.meaning)}</small></button><button class="icon plain" data-say="${esc(w.id)}" aria-label="${esc(w.word)} の発音">${speakerIcon}</button></div>`).join('')+'</div>';root.querySelectorAll('[data-word-detail]').forEach(b=>b.onclick=()=>showDetails(db.words.find(w=>w.id===b.dataset.wordDetail),true));root.querySelectorAll('[data-say]').forEach(b=>b.onclick=()=>speak(db.words.find(w=>w.id===b.dataset.say).word))}
 const fields=[['word','英単語','reluctant'],['meaning','主要な意味','気が進まない'],['contextMeaning','本文での意味','その文章での意味'],['otherMeanings','その他の重要な意味',''],['core','コアイメージ','気持ちが向かない'],['frequency','頻出度',''],['part','品詞','形容詞'],['phonetic','発音記号','/rɪˈlʌktənt/'],['forms','派生語・語形','reluctance（名詞）'],['synonyms','類義語','unwilling（気が進まない）'],['antonyms','対義語','willing（進んで～する）'],['phrase','熟語・語法','be reluctant to do'],['example','例文','She was reluctant to leave.'],['translation','例文の和訳','彼女は立ち去るのをためらった。'],['notes','メモ','']];
 function fieldHTML(f,w,required=false){let [k,label,placeholder]=f;if(k==='frequency')return `<label class="field">頻出度（大学入試の目安）<select name="frequency">${[1,2,3].map(x=>`<option value="${x}" ${freq(w)===x?'selected':''}>${x} — ${freqNames[x]}</option>`).join('')}</select></label>`;return `<label class="field">${label}${required?'':' <span class="optional">任意</span>'}${['meaning','contextMeaning','otherMeanings','example','translation','notes','forms','synonyms','antonyms'].includes(k)?`<textarea name="${k}" placeholder="${esc(placeholder)}" ${required?'required':''} rows="${k==='meaning'?2:2}">${esc(w[k]||'')}</textarea>`:`<input name="${k}" value="${esc(w[k]||'')}" placeholder="${esc(placeholder)}" ${required?'required':''} ${k==='word'?'autocapitalize="none" autocorrect="off" spellcheck="false"':''}>`}</label>`}
-function renderAdd(){let w=editing?db.words.find(x=>x.id===editing)||{}:{};app.innerHTML=`<h1>${editing?'単語を編集':'単語を追加'}</h1><p class="muted">${editing?'登録内容を変更できます。':'英単語と意味だけで登録できます。'}</p>${editing?'':'<button class="secondary full section" id="pasteimport">テキストを貼り付けて取り込む</button>'}<form class="form section" id="wordform">${fields.slice(0,2).map(f=>fieldHTML(f,w,true)).join('')}<details ${editing?'open':''}><summary>詳細情報</summary><div class="form">${fields.slice(2).map(f=>fieldHTML(f,w)).join('')}</div></details><button class="primary full" type="submit">${editing?'変更を保存':'単語を登録'}</button>${editing?'<button class="danger" type="button" id="delete">単語を削除</button><button class="secondary" type="button" id="cancelEdit">戻る</button>':''}</form>${editing?'':'<div class="section"><button class="secondary full" id="import">CSV / JSONを取り込む</button></div>'}`;$('#wordform').onsubmit=e=>{e.preventDefault();let values=Object.fromEntries(new FormData(e.target));Object.keys(values).forEach(k=>values[k]=String(values[k]).trim());if(!values.word||!values.meaning){toast('単語と意味を入力してください');return}if(db.words.some(x=>x.id!==editing&&x.word.toLowerCase()===values.word.toLowerCase())){toast('同じ単語がすでに登録されています');return}if(editing){Object.assign(w,values);if(save())toast('変更を保存しました');setPage('book')}else{db.words.unshift({...values,id:uid(),score:0,good:0,mid:0,bad:0,last:null});if(save())toast('登録しました');renderAdd();$('#wordform [name="word"]').focus()}};$('#import')?.addEventListener('click',()=>$('#file').click());$('#pasteimport')?.addEventListener('click',showPasteImport);$('#cancelEdit')?.addEventListener('click',()=>setPage('book'));$('#delete')?.addEventListener('click',()=>{if(confirm('この単語を削除しますか？')){db.words=db.words.filter(x=>x.id!==editing);save();setPage('book')}})}
+function renderAdd(){let w=editing?db.words.find(x=>x.id===editing)||{}:{};app.innerHTML=`<h1>${editing?'単語を編集':'単語を追加'}</h1><p class="muted">${editing?'登録内容を変更できます。':'英単語と意味だけで登録できます。'}</p>${editing?'':'<button class="secondary full section" id="pasteimport">テキストを貼り付けて取り込む</button>'}<form class="form section" id="wordform">${fields.slice(0,2).map(f=>fieldHTML(f,w,true)).join('')}<details ${editing?'open':''}><summary>詳細情報</summary><div class="form">${fields.slice(2).map(f=>fieldHTML(f,w)).join('')}</div></details><button class="primary full" type="submit">${editing?'変更を保存':'単語を登録'}</button>${editing?'<button class="danger" type="button" id="delete">単語を削除</button><button class="secondary" type="button" id="cancelEdit">戻る</button>':''}</form>${editing?'':'<div class="section"><button class="secondary full" id="import">CSV / JSONを取り込む</button></div>'}`;$('#wordform').onsubmit=e=>{e.preventDefault();let values=Object.fromEntries(new FormData(e.target));Object.keys(values).forEach(k=>values[k]=String(values[k]).trim());if(!values.word||!values.meaning){toast('単語と意味を入力してください');return}if(db.words.some(x=>x.id!==editing&&x.word.toLowerCase()===values.word.toLowerCase())){toast('同じ単語がすでに登録されています');return}if(editing){Object.assign(w,values);if(save())toast('変更を保存しました');setPage('book')}else{db.words.unshift({...values,id:uid(),addedOrder:nextAddedOrder(),score:0,good:0,mid:0,bad:0,last:null});if(save())toast('登録しました');renderAdd();$('#wordform [name="word"]').focus()}};$('#import')?.addEventListener('click',()=>$('#file').click());$('#pasteimport')?.addEventListener('click',showPasteImport);$('#cancelEdit')?.addEventListener('click',()=>setPage('book'));$('#delete')?.addEventListener('click',()=>{if(confirm('この単語を削除しますか？')){db.words=db.words.filter(x=>x.id!==editing);save();setPage('book')}})}
 function openWord(id){stopSpeak();editing=id;page='add';render();window.scrollTo(0,0)}
 const frequencyKey=w=>String(freq(w));
 function frequencySelected(value){return value==='all'?frequencyFilter===null:frequencyFilter!==null&&frequencyFilter.has(value)}
@@ -251,12 +316,13 @@ function importRows(rows,allowUpdates=true){
  const parsed=rows.map(raw=>{if(!raw||typeof raw!=='object')return null;let values={};for(let [k,keys] of Object.entries(aliases)){let key=keys.find(x=>raw[x]!=null);values[k]=String(key?raw[key]:'').trim()}values.frequency=storedFreq(values)?String(storedFreq(values)):'';return {raw,values}}).filter(x=>x?.values.word&&x.values.meaning);
  const enrich=parsed.filter(({values})=>existing.has(values.word.toLowerCase())&&(values.frequency||values.core||values.contextMeaning||values.otherMeanings));
  const update=allowUpdates&&enrich.length>0&&confirm('登録済みの単語情報も更新しますか？（意味・頻出度・詳細を更新し、学習成績はそのまま残します）');
+ if(!allowUpdates&&parsed.every(({raw})=>validAddedOrder(raw)))parsed.sort((a,b)=>a.raw.addedOrder-b.raw.addedOrder);
  let added=0,updated=0,skip=rows.length-parsed.length;
  for(let {raw,values} of parsed){const key=values.word.toLowerCase(),old=existing.get(key);
   if(old){if(update&&(values.frequency||values.core||values.contextMeaning||values.otherMeanings)){let changed=false;for(const [k,v] of Object.entries(values)){if(k!=='word'&&v&&old[k]!==v){old[k]=v;changed=true}}if(changed)updated++;else skip++}else skip++;continue}
-  const w={...values,frequency:String(freq(values)),id:uid(),score:n(raw.score),good:n(raw.good),mid:n(raw.mid),bad:n(raw.bad),last:validRating(raw.last)?raw.last:null,recent:recent(raw)};db.words.push(w);existing.set(key,w);added++
+  const w={...values,frequency:String(freq(values)),id:uid(),addedOrder:nextAddedOrder(),score:n(raw.score),good:n(raw.good),mid:n(raw.mid),bad:n(raw.bad),last:validRating(raw.last)?raw.last:null,recent:recent(raw)};db.words.push(w);existing.set(key,w);added++
  }
- if(!save()){db.words=previousWords;return false}filter='all';query='';setPage('book');toast(added+'語を追加・'+updated+'語を更新・'+skip+'語をスキップ');return true
+ if(!save()){db.words=previousWords;return false}bookFilters={rating:null,frequency:null,part:null};query='';setPage('book');toast(added+'語を追加・'+updated+'語を更新・'+skip+'語をスキップ');return true
 }
 
 function parsePastedCSV(text){
