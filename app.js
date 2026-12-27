@@ -100,11 +100,11 @@ nav.addEventListener('click',e=>{const b=e.target.closest('[data-page]');if(b)se
 function render(){document.body.classList.toggle('testing',page==='test');document.body.classList.toggle('study-setup',page==='study');nav.classList.toggle('hidden',page==='test');$('#backup').classList.toggle('hidden',page==='test');nav.querySelectorAll('button').forEach(b=>{const active=b.dataset.page===(page==='result'?'study':page);b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false')});({book:renderBook,add:renderAdd,study:renderStudy,test:renderTest,result:renderResult}[page])()}
 const bookPartOptions=[['noun','名詞'],['verb','動詞'],['adjective','形容詞'],['adverb','副詞'],['pronoun','代名詞'],['preposition','前置詞'],['conjunction','接続詞'],['determiner','冠詞・限定詞'],['interjection','間投詞'],['other','その他'],['unset','品詞未登録']];
 const bookFilterOptions={
- rating:[['good','○ 知ってた'],['bad','× 分からない'],['mid','△ 微妙'],['new','未テスト']],
- frequency:[['1','1 よく出る'],['2','2 たまに出る'],['3','3 ほぼ出ない']],
+ rating:[['good','知ってた'],['mid','微妙'],['bad','分からない'],['new','未テスト']],
+ frequency:[['1','よく出る'],['2','たまに出る'],['3','ほぼ出ない']],
  part:bookPartOptions
 };
-const bookFilterTitles={rating:'○×△',frequency:'出る順',part:'品詞'};
+const bookFilterTitles={rating:'前回判定',frequency:'出る順',part:'品詞'};
 function partKeys(w){
  const part=String(w.part||'').trim().toLowerCase();
  if(!part)return ['unset'];
@@ -125,22 +125,32 @@ function bookFilterActive(key,value){const selected=bookFilters[key];return valu
 function toggleBookFilter(key,value){
  if(value==='all'){bookFilters[key]=null;return}
  if(bookFilters[key]===null)bookFilters[key]=new Set([value]);
- else if(bookFilters[key].has(value))bookFilters[key].delete(value);
+ else if(bookFilters[key].has(value)){bookFilters[key].delete(value);if(!bookFilters[key].size)bookFilters[key]=null}
  else bookFilters[key].add(value)
 }
 function bookFilterLabel(key){
  const selected=bookFilters[key];
  if(selected===null)return 'すべて';
- if(!selected.size)return 'なし';
+ if(!selected.size)return 'すべて';
  const short=key==='rating'?{good:'○',bad:'×',mid:'△',new:'未テスト'}:key==='frequency'?{'1':'1','2':'2','3':'3'}:Object.fromEntries(bookPartOptions);
  return bookFilterOptions[key].filter(([v])=>selected.has(v)).map(([v])=>short[v]).join('・')
 }
+function bookFilterMark(key,value){
+ if(key==='rating')return `<span class="dot book-rating-dot ${value==='new'?'':value}" role="img" aria-label="${esc(bookFilterOptions.rating.find(([v])=>v===value)?.[1]||'')}"></span>`;
+ if(key==='frequency')return freqBadge({frequency:value});
+ return ''
+}
+function bookFilterSummary(key){
+ const selected=bookFilters[key];
+ if(!selected||!selected.size||key==='part')return esc(bookFilterLabel(key));
+ return `<span class="book-filter-symbols">${bookFilterOptions[key].filter(([v])=>selected.has(v)).map(([v])=>bookFilterMark(key,v)).join('')}</span>`
+}
 function bookDropdown(key){
- return `<details class="book-dropdown" data-book-dropdown="${key}"><summary><span class="book-filter-title">${bookFilterTitles[key]}</span><span class="book-filter-value" data-book-label="${key}">${esc(bookFilterLabel(key))}</span></summary><div class="book-filter-menu">${[['all','すべて'],...bookFilterOptions[key]].map(([v,label])=>`<button type="button" data-book-key="${key}" data-book-value="${v}" class="${bookFilterActive(key,v)?'active':''}" aria-pressed="${bookFilterActive(key,v)}"><span>${esc(label)}</span><span class="book-filter-tick" aria-hidden="true">${bookFilterActive(key,v)?'✓':''}</span></button>`).join('')}</div></details>`
+ return `<details class="book-dropdown" data-book-dropdown="${key}"><summary><span class="book-filter-title">${bookFilterTitles[key]}</span><span class="book-filter-value" data-book-label="${key}">${bookFilterSummary(key)}</span></summary><div class="book-filter-menu">${[['all','すべて'],...bookFilterOptions[key]].map(([v,label])=>`<button type="button" data-book-key="${key}" data-book-value="${v}" class="${bookFilterActive(key,v)?'active':''}" aria-pressed="${bookFilterActive(key,v)}"><span class="book-filter-choice">${v==='all'?'':bookFilterMark(key,v)}<span>${esc(label)}</span></span><span class="book-filter-tick" aria-hidden="true">${bookFilterActive(key,v)?'✓':''}</span></button>`).join('')}</div></details>`
 }
 function refreshBookFilters(){
  for(const key of Object.keys(bookFilters)){
-  const label=app.querySelector(`[data-book-label="${key}"]`);if(label)label.textContent=bookFilterLabel(key)
+  const label=app.querySelector(`[data-book-label="${key}"]`);if(label)label.innerHTML=bookFilterSummary(key)
  }
  app.querySelectorAll('[data-book-key]').forEach(b=>{const active=bookFilterActive(b.dataset.bookKey,b.dataset.bookValue);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const tick=b.querySelector('.book-filter-tick');if(tick)tick.textContent=active?'✓':''})
 }
@@ -156,7 +166,13 @@ function renderBook(){app.innerHTML=`<div class="row between"><div><h1>単語帳
  app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)app.querySelectorAll('[data-book-dropdown]').forEach(other=>{if(other!==d)other.open=false})}));
  drawList()
 }
-document.addEventListener('click',e=>{if(page==='book'&&!e.target.closest?.('.book-dropdown'))app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.open=false)});
+function closeBookDropdownsOutside(e){
+ if(page!=='book')return;
+ const current=e.target.closest?.('.book-dropdown');
+ app.querySelectorAll('[data-book-dropdown][open]').forEach(d=>{if(d!==current)d.open=false})
+}
+document.addEventListener('pointerdown',closeBookDropdownsOutside,true);
+document.addEventListener('click',closeBookDropdownsOutside,true);
 document.addEventListener('keydown',e=>{if(page==='book'&&e.key==='Escape')app.querySelectorAll('[data-book-dropdown]').forEach(d=>d.open=false)});
 function drawList(){let list=bookWordList();let root=$('#wordlist');if(!list.length){root.innerHTML=`<div class="card empty"><div class="empty-symbol">▤</div><b>${db.words.length?'該当する単語がありません':'まだ単語がありません'}</b><p class="muted">${db.words.length?'検索や絞り込みを変更してみてください。':'単語を追加するか、ChatGPTで作ったデータを取り込めます。'}</p>${!db.words.length?'<button class="primary" id="emptyadd">単語を追加</button><button class="textbtn" id="emptypaste">テキストを取り込む</button><button class="textbtn" id="emptyimport">ファイルを取り込む</button>':''}</div>`;$('#emptyadd')?.addEventListener('click',()=>setPage('add'));$('#emptyimport')?.addEventListener('click',()=>$('#file').click());$('#emptypaste')?.addEventListener('click',showPasteImport);return}root.innerHTML='<div class="list">'+list.map(w=>`<div class="wordrow"><span class="dot ${esc(w.last||'')}"></span><button class="wordmain" data-word-detail="${esc(w.id)}"><strong>${esc(w.word)}${freqBadge(w)}</strong><small>${esc(w.meaning)}</small></button><button class="icon plain" data-say="${esc(w.id)}" aria-label="${esc(w.word)} の発音">${speakerIcon}</button></div>`).join('')+'</div>';root.querySelectorAll('[data-word-detail]').forEach(b=>b.onclick=()=>showDetails(db.words.find(w=>w.id===b.dataset.wordDetail),true));root.querySelectorAll('[data-say]').forEach(b=>b.onclick=()=>speak(db.words.find(w=>w.id===b.dataset.say).word))}
 const fields=[['word','英単語','reluctant'],['meaning','主要な意味','気が進まない'],['contextMeaning','本文での意味','その文章での意味'],['otherMeanings','その他の重要な意味',''],['core','コアイメージ','気持ちが向かない'],['frequency','頻出度',''],['part','品詞','形容詞'],['phonetic','発音記号','/rɪˈlʌktənt/'],['forms','派生語・語形','reluctance（名詞）'],['synonyms','類義語','unwilling（気が進まない）'],['antonyms','対義語','willing（進んで～する）'],['phrase','熟語・語法','be reluctant to do'],['example','例文','She was reluctant to leave.'],['translation','例文の和訳','彼女は立ち去るのをためらった。'],['notes','メモ','']];
@@ -168,7 +184,7 @@ function frequencySelected(value){return value==='all'?frequencyFilter===null:fr
 function toggleFrequency(value){
  if(value==='all'){frequencyFilter=null;return}
  if(frequencyFilter===null)frequencyFilter=new Set([value]);
- else if(frequencyFilter.has(value))frequencyFilter.delete(value);
+ else if(frequencyFilter.has(value)){frequencyFilter.delete(value);if(!frequencyFilter.size)frequencyFilter=null}
  else frequencyFilter.add(value)
 }
 function studyPool(which=mode,levels=frequencyFilter){return db.words.filter(w=>(which!=='weak'||weak(w))&&(levels===null||levels.has(frequencyKey(w))))}
